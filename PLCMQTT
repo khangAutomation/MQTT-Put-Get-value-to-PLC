@@ -1,0 +1,292 @@
+using MQTTnet;
+using S7.Net;
+using System;
+using System.Linq.Expressions;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using static System.Net.WebRequestMethods;
+using static System.Runtime.InteropServices.JavaScript.JSType;
+
+namespace PLCbay11Process
+{
+    public class MesSettings
+    {
+        public string prod_order_id { get; set; } = "";
+        public string prod_order_code { get; set; } = "";
+        public string ptt_work_order_code { get; set; } = "";
+        public string ptt_work_order_task_code { get; set; } = "";
+        public string customer_name{ get; set; } = "";
+        public string customer_short_name { get; set; } = "";
+        public string vehicle1_reg_number { get; set; } = "";
+        public string vehicle_structure_code { get; set; } = "";
+        public string product_code { get; set; } = "";
+        public string product_short_name { get; set; } = "";
+        public int? exec_req_qnt { get; set; }
+        public int? request_qnt { get; set; }
+        public int? min_request_qnt { get; set; }
+        public int? max_request_qnt { get; set; }
+        public int? tolerance_qnt { get; set; }
+        public string task_type_code { get; set; } = "";
+        public int? task_type_value { get; set; }
+        public string task_status_code { get; set; } = "";
+        public int? task_status_value { get; set; }
+        public string rfid_card_system_number { get; set; } = "";
+        public string rfid_card_user_id { get; set; } = "";
+        public string arm_code { get; set; } = "";
+        public int? arm_number { get; set; }
+        public int? ct_tare_weight { get; set; }
+        public int? current_step_status_value { get; set; }
+        public string current_step_status_code { get; set; } = "";
+        public string tank_code { get; set; } = "";
+        
+    }
+    class Program
+    {
+        /// Khai báo PLC
+        static string PLC_AreaD_IP = "172.16.1.130";
+        static CpuType PLC_AreaD = CpuType.S71500;
+        // Khai báo MQTT Broker
+        static string MQTT_Broker_IP = "172.16.0.87";
+        static int MQTT_Port = 1883;
+        static string MQTT_user = "admin";
+        static string MQTT_password = "5UdQUpDfIElwvbib1j5hwdoE1AjP6h5o";
+        static string MQTT_topic = "vc/vcdn/nxxb_d/bay_11/alarmscada";
+        static string MQTT_topicSettings = "vc/vcdn/nxxb_d/bay_11/scadasetting";
+        static string MQTT_TopicFromMEStoPLC = "vc/vcdn/nxxb_d/bay_11/prod_order/mes";
+
+        // Hàm thực thi chương trình
+        static async Task Main(string[] args)
+        {
+            using var plc = new Plc(PLC_AreaD, PLC_AreaD_IP, 0, 1);
+            var mqttClient = new MqttClientFactory().CreateMqttClient();
+            var mqttOptions = new MqttClientOptionsBuilder()
+                .WithTcpServer(MQTT_Broker_IP, MQTT_Port)
+                .WithCredentials(MQTT_user, MQTT_password)
+                .Build();
+            try
+            {
+                await mqttClient.ConnectAsync(mqttOptions, CancellationToken.None);
+                Console.WriteLine("MQTT Connected");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"MQTT Fault: {ex.Message}");
+                return;
+            }
+            try
+            {
+                plc.Open();
+                Console.WriteLine("PLC Connected");
+
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"PLC fault: {ex.Message}");
+                return;
+            }
+            try
+            {
+                await mqttClient.SubscribeAsync(MQTT_TopicFromMEStoPLC, MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce);
+                Console.WriteLine($"Subscride to mes Topic: {MQTT_TopicFromMEStoPLC}");
+                mqttClient.ApplicationMessageReceivedAsync += async e =>
+                {
+                    try
+                    {
+                        string jsonReceived = e.ApplicationMessage.ConvertPayloadToString(); // tạo object nhận payload chuyển sang object
+                        Console.WriteLine($"\n[MES Even] Json received:{jsonReceived}");
+                        MesSettings mesData = JsonSerializer.Deserialize<MesSettings>(jsonReceived)!; // MesSettings là class mesData dữ liệu bốc ra từ gói JSON json received là object
+                        Console.WriteLine($"[C# Check] Đã bóc được dữ liệu: exec_req={mesData.exec_req_qnt}, max_req={mesData.max_request_qnt}");
+                        if (plc.IsConnected)
+                        {
+                            Console.WriteLine("PLC Receiving From MES");
+                            plc.Write("DB100.DBD10", mesData.exec_req_qnt ?? 0);
+                            plc.Write("DB100.DBD14", mesData.max_request_qnt ?? 0);
+                            plc.Write("DB100.DBD18", mesData.min_request_qnt ?? 0);
+                            plc.Write("DB100.DBD22", mesData.ct_tare_weight ?? 0);
+                            Console.WriteLine("PLC Received");
+
+                        }
+                        else
+                        {
+                            Console.WriteLine("PLC not Receive");
+
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Config MES Error: {ex.Message}");
+                    }
+                };
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error topic MQTT: {ex.Message}");
+            }
+            while (true) 
+            {
+                try
+                {
+                    if (!plc.IsConnected)
+                    {
+                        Console.WriteLine("PLC Disconnected");
+                        plc.Open();
+                    }
+                    // Variable Alarm SCADA
+                    bool alarm_1 = (bool)plc.Read("DB300.DBX0.0")!;
+                    bool alarm_2 = (bool)plc.Read("DB300.DBX0.1")!;
+                    bool alarm_3 = (bool)plc.Read("DB300.DBX0.2")!;
+                    bool alarm_4 = (bool)plc.Read("DB300.DBX0.3")!;
+                    bool alarm_5 = (bool)plc.Read("DB300.DBX0.4")!;
+                    bool alarm_6 = (bool)plc.Read("DB300.DBX0.5")!;
+                    bool alarm_7 = (bool)plc.Read("DB300.DBX0.6")!;
+                    bool alarm_8 = (bool)plc.Read("DB300.DBX0.7")!;
+                    bool alarm_9 = (bool)plc.Read("DB300.DBX1.0")!;
+                    bool alarm_10 = (bool)plc.Read("DB300.DBX1.1")!;
+                    bool alarm_11 = (bool)plc.Read("DB300.DBX1.2")!;
+                    bool alarm_12 = (bool)plc.Read("DB300.DBX1.3")!;
+                    bool alarm_13 = (bool)plc.Read("DB300.DBX1.4")!;
+                    bool alarm_14 = (bool)plc.Read("DB300.DBX1.5")!;
+                    bool alarm_15 = (bool)plc.Read("DB300.DBX1.6")!;
+                    bool alarm_16 = (bool)plc.Read("DB300.DBX1.7")!;
+                    bool alarm_17 = (bool)plc.Read("DB300.DBX2.0")!;
+                    bool alarm_18 = (bool)plc.Read("DB300.DBX4.0")!;
+                    bool alarm_19 = (bool)plc.Read("DB300.DBX4.1")!;
+                    var alarm_system = new
+                    {
+                        Error_PositionLoadingArm        = alarm_1,
+                        Error_GroudingNotConnection     = alarm_2,
+                        Error_GroudingNotHomePosition   = alarm_3,
+                        Error_PowerofPump               = alarm_4,
+                        Error_ModeControlValve          = alarm_5,
+                        Error_PneumaticPressure         = alarm_6,
+                        Error_EMGLocal                  = alarm_7,
+                        Error_EMGGlobal                 = alarm_8,
+                        Error_StopProcess               = alarm_9,
+                        Error_VFDFault                  = alarm_10,
+                        Error_OverFill                  = alarm_11,
+                        Error_WeightCTBay               = alarm_12,
+                        Error_MinimumWeightAllowProcess = alarm_13,
+                        Error_WeightDecrease            = alarm_14,
+                        Error_LoadingArmnotReturn       = alarm_15,
+                        Error_Weigtnotchange            = alarm_16,
+                        Error_SettingProcess            = alarm_17,
+                        ErrorSettingWhenProcess         = alarm_18,
+                        ErrorSettingWeightBay           = alarm_19
+                    };
+                    // Variable Config SCADA
+                    
+                    float Setting1 = ((uint)plc.Read("DB30.DBD0")!).ConvertToFloat();
+
+                 
+                    float Setting2 = (short)(ushort)plc.Read("DB30.DBW4")!;
+
+                    
+                    float Setting3 = ((uint)plc.Read("DB30.DBD6")!).ConvertToFloat();
+                    float Setting4 = ((uint)plc.Read("DB30.DBD10")!).ConvertToFloat();
+
+                    
+                    float Setting5 = (short)(ushort)plc.Read("DB30.DBW14")!;
+
+                   
+                    float Setting6 = (int)(uint)plc.Read("DB30.DBD16")!;
+                    float Setting7 = (int)(uint)plc.Read("DB30.DBD20")!;
+
+                    
+                    float Setting8 = (short)(ushort)plc.Read("DB30.DBW24")!;
+                    float Setting9 = (short)(ushort)plc.Read("DB30.DBW26")!;
+                    float Setting10 = (short)(ushort)plc.Read("DB30.DBW28")!;
+
+                    
+                    float Setting11 = (int)(uint)plc.Read("DB30.DBD30")!;
+                    float Setting12 = (int)(uint)plc.Read("DB30.DBD34")!;
+
+                    
+                    float Setting13 = ((uint)plc.Read("DB30.DBD38")!).ConvertToFloat();
+                    float Setting14 = ((uint)plc.Read("DB30.DBD42")!).ConvertToFloat();
+
+                    
+                    float Setting15 = (short)(ushort)plc.Read("DB30.DBW46")!;
+                    float Setting16 = (short)(ushort)plc.Read("DB30.DBW48")!;
+                    float Setting17 = (short)(ushort)plc.Read("DB30.DBW50")!;
+
+                    
+                    float Setting18 = ((uint)plc.Read("DB30.DBD52")!).ConvertToFloat();
+                    float Setting19 = ((uint)plc.Read("DB30.DBD56")!).ConvertToFloat();
+                    float Setting20 = ((uint)plc.Read("DB30.DBD60")!).ConvertToFloat();
+                    float Setting21 = ((uint)plc.Read("DB30.DBD64")!).ConvertToFloat();
+
+                    
+                    float Setting22 = (int)(uint)plc.Read("DB30.DBD68")!;
+                    
+                    var ConfigSetting = new
+                    {
+                        Set_PressurePneumatic                   = Setting1,
+                        Set_Timer_DelayOverfill                 = Setting2,
+                        Set_PressureDeltaPFilterCB1             = Setting3,
+                        Set_PressureDeltaPFilterCB2             = Setting4,
+                        Set_DelayOFFPumpValve                   = Setting5,
+                        Set_WeightDeSpeedphase1                 = Setting6,
+                        Set_WeightDeSpeedphase2                 = Setting7,
+                        Set_AllowDeltaCTBay                     = Setting8,
+                        Set_AllowMinimumWeightPump              = Setting9,
+                        Set_WriffofWeight                       = Setting10,
+                        Set_AlarmWeightDecrease                 = Setting11,
+                        Set_Excus_ReqQnt                        = Setting12,
+                        Set_PercentOffValvephase1               = Setting13,
+                        Set_PercentOffValvephase2               = Setting14,
+                        Set_FilterWorking                       = Setting15,
+                        Set_DecreaseSpeedComplete               = Setting16,
+                        Set_SelectPumpControl                   = Setting17,
+                        Set_SpeedPump1Truck                     = Setting18,
+                        Set_SpeedPump2Truck                     = Setting19,
+                        Set_SpeedPump3Truck                     = Setting20,
+                        Set_SpeedPump4Truck                     = Setting21,
+                        Set_DeviationAllowWeightMes             = Setting22
+                    };
+
+                    string json_payload2 = JsonSerializer.Serialize(ConfigSetting); // dùng cho bắn setting trên SCADA
+                    string json_payload = JsonSerializer.Serialize(alarm_system); // dùng cho bắn Alarm lên SCADA
+                    Console.WriteLine("Read Jsonpayload");
+                    if (mqttClient.IsConnected)
+                    {
+                        var message = new MqttApplicationMessageBuilder()
+                            .WithTopic(MQTT_topic)
+                            .WithPayload(json_payload)
+                            .WithQualityOfServiceLevel(MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce)
+                            .Build();
+                        await mqttClient.PublishAsync(message, CancellationToken.None);
+                        Console.WriteLine("Published Jsonpayload");
+                        var message2 = new MqttApplicationMessageBuilder()
+                            .WithTopic(MQTT_topicSettings)
+                            .WithPayload(json_payload2)
+                            .WithQualityOfServiceLevel(MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce)
+                            .Build();
+                        await mqttClient.PublishAsync(message2, CancellationToken.None);
+                        Console.WriteLine("Published Jsonpayload2");
+                    }
+                    else
+                    {
+                        Console.WriteLine("MQTT disconnected");
+                        await mqttClient.ConnectAsync(mqttOptions, CancellationToken.None);
+                    }
+                   
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error: {ex.Message}");
+                }
+                await Task.Delay(1000);
+
+
+                }
+                }
+
+
+        }
+    }
+
+
+
